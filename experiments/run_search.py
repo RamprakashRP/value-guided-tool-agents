@@ -38,12 +38,13 @@ METHODS = {
 def default_output(args: argparse.Namespace) -> Path:
     split_tag = args.split.replace("[", "_").replace("]", "").replace(":", "-")
     if args.method == "greedy":
-        name = f"greedy_{args.policy}_{split_tag}_s{args.seed}"
+        hard = f"_hardcap{args.max_query_tokens}" if args.hard_budget else ""
+        name = f"greedy{hard}_{args.policy}_{split_tag}_s{args.seed}"
     else:
         name = (
             f"{args.method}_{args.scorer}_{args.sampling}_K{args.K}_N{args.N}_W{args.beam_width or args.K}"
             f"_gate-{args.gate}{'' if args.gate == 'none' else f'-v{args.gate_value}-e{args.gate_entropy}'}"
-            f"_dp{args.delta_prune}_da{args.delta_abort}_cap{args.max_query_tokens}"
+            f"_dp{args.delta_prune}_da{args.delta_abort}_{'hard' if args.hard_budget else ''}cap{args.max_query_tokens}"
             f"{'_loop' if args.loop_prune else ''}{'_finbranch' if args.finish_branch else ''}"
             f"{'_vote' if args.answer_select == 'vote' else ''}_{args.policy}_{split_tag}_s{args.seed}"
         )
@@ -101,6 +102,7 @@ def run_one(row: Dict[str, Any], args: argparse.Namespace) -> Dict[str, Any]:
         loop_prune=args.loop_prune and not (greedy or lats),
         finish_branch=args.finish_branch and not (greedy or lats),
         answer_select="max" if (greedy or lats) else args.answer_select,
+        hard_budget=args.hard_budget,
     )
     scorer = make_scorer("none" if greedy or lats else args.scorer, seed=args.seed, max_steps=args.max_steps)
     ctx = SearchContext(
@@ -193,6 +195,12 @@ def main() -> None:
         choices=["max", "vote"],
         default="max",
         help="max: finished node with highest V; vote: V-weighted vote over normalized answers.",
+    )
+    parser.add_argument(
+        "--hard-budget",
+        action="store_true",
+        help="Check --max-query-tokens before every call (estimated cost + room for a forced finish), "
+        "so C(q) stays within the cap; default checks only between expansions.",
     )
     parser.add_argument(
         "--no-force-finish",

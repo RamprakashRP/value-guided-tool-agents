@@ -107,6 +107,7 @@ class TokenLedger:
         self.max_tokens = max_tokens
         self.calls: List[Dict[str, Any]] = []
         self.pruned_ids: set = set()
+        self.exhausted = False  # hard budget: the next call would not fit
 
     def charge(self, prompt_tokens: int, completion_tokens: int, node_id: Optional[int], kind: str = "policy") -> None:
         self.calls.append({
@@ -153,7 +154,7 @@ class TokenLedger:
         return out
 
     def over_budget(self) -> bool:
-        return self.max_tokens is not None and self.total >= self.max_tokens
+        return self.max_tokens is not None and (self.exhausted or self.total >= self.max_tokens)
 
     def summary(self) -> Dict[str, Any]:
         return {
@@ -527,6 +528,7 @@ class SearchConfig:
     loop_prune: bool = False
     finish_branch: bool = False
     answer_select: str = "max"
+    hard_budget: bool = False
 
 
 @dataclass
@@ -604,6 +606,37 @@ class SearchContext:
         note = {"role": "system", "content": "\n\n".join(self.extra_context)}
         return node.messages[:1] + [note] + node.messages[1:]
 
+    # -- hard budget --------------------------------------------------------
+    # Upper estimates of the next call's tokens, so a hard cap is checked before calling.
+    # Measured on Qwen runs: first prompt 460-545 tokens + question, completions <= 57 for 99%.
+    _CHARS_PER_TOKEN = 3.0
+    _COMPLETION_EST = 64
+    _ROOT_PROMPT_EST = 560
+    _OBSERVATION_RESERVE = 400
+
+    def _est_prompt(self, node: Node) -> float:
+        """Prompt tokens of a request built from node.messages: the prompt of the call that
+        created node (known) plus the messages it appended."""
+        if node.parent is None or not node.steps:
+            extra = sum(len(x) for x in self.extra_context)
+            return self._ROOT_PROMPT_EST + (len(self.question) + extra) / self._CHARS_PER_TOKEN
+        added = node.messages[len(node.parent.messages):]
+        return node.steps[-1].info.get("prompt_tokens", 0) + _msg_chars(added) / self._CHARS_PER_TOKEN
+
+    def _est_call(self, node: Node, extra_chars: int = 0) -> float:
+        return self._est_prompt(node) + extra_chars / self._CHARS_PER_TOKEN + self._COMPLETION_EST
+
+    def _finish_reserve(self, node: Node) -> float:
+        """Room kept for a forced finish() at a child of node."""
+        return self._est_call(node, len(FORCE_FINISH_NOTE)) + self._OBSERVATION_RESERVE
+
+    def _affordable(self, node: Node, drawn: List[Candidate], extra_chars: int = 0) -> bool:
+        if not self.config.hard_budget or self.ledger.max_tokens is None:
+            return True
+        pending = sum(c.prompt_tokens + c.completion_tokens for c in drawn)
+        need = self._est_call(node, extra_chars) + self._finish_reserve(node)
+        return self.ledger.total + pending + need <= self.ledger.max_tokens
+
     # -- expansion ----------------------------------------------------------
     def _propose(self, node: Node, k: int) -> List[Candidate]:
         """Draw k candidate actions at node.
@@ -613,22 +646,35 @@ class SearchContext:
         the actions already proposed, so near-deterministic policies still branch.
         """
         base = self._messages_for_policy(node)
+        if not self._affordable(node, []):
+            self.ledger.exhausted = True
+            return []
         seed = self._next_seed(k)
         self.n_expansions += 1
         if k == 1:
             return [self.policy.sample(base, 0.0, seed)]
         if self.config.sampling == "iid" and self.config.gate == "none":
             self.n_branched += 1
-            return [self.policy.sample(base, self.config.temperature, seed + i) for i in range(k)]
+            out = []
+            for i in range(k):
+                if not self._affordable(node, out):
+                    break
+                out.append(self.policy.sample(base, self.config.temperature, seed + i))
+            return out
         out = [self.policy.sample(base, 0.0, seed)]
         if not self._should_branch(node, out[0]):
             return out
         self.n_branched += 1
         for i in range(1, k):
             if self.config.sampling == "iid":
+                if not self._affordable(node, out):
+                    break
                 out.append(self.policy.sample(base, self.config.temperature, seed + i))
                 continue
-            request = base + [{"role": "user", "content": exclusion_note(out)}]
+            note = exclusion_note(out)
+            if not self._affordable(node, out, len(note)):
+                break
+            request = base + [{"role": "user", "content": note}]
             out.append(self.policy.sample(request, self.config.temperature, seed + i))
         return out
 
@@ -671,6 +717,8 @@ class SearchContext:
             return []
         k = k or self.config.k
         candidates = self._propose(node, k)
+        if not candidates:
+            return []
 
         groups: Dict[Tuple[str, str], List[Tuple[Candidate, int]]] = {}
         for cand in candidates:
@@ -842,6 +890,14 @@ class SearchContext:
         open_nodes = [n for n in self.nodes if n.steps and not n.pruned and not n.done]
         if not open_nodes:
             open_nodes = [self.nodes[0]]
+        if self.config.hard_budget and self.ledger.max_tokens is not None:
+            remaining = self.ledger.max_tokens - self.ledger.total
+            fits = [n for n in open_nodes if self._est_call(n, len(FORCE_FINISH_NOTE)) <= remaining]
+            if not fits and self._est_call(self.nodes[0], len(FORCE_FINISH_NOTE)) <= remaining:
+                fits = [self.nodes[0]]
+            if not fits:
+                return None
+            open_nodes = fits
         node = max(open_nodes, key=lambda n: (n.value, n.depth))
         request = self._messages_for_policy(node) + [{"role": "user", "content": FORCE_FINISH_NOTE}]
         cand = self.policy.sample(request, 0.0, self._next_seed(1))
@@ -916,6 +972,10 @@ class SearchContext:
             n_expansions=self.n_expansions,
             n_branched=self.n_branched,
         )
+
+
+def _msg_chars(messages: List[Dict[str, Any]]) -> int:
+    return sum(len(json.dumps(m, default=str)) for m in messages)
 
 
 def answer_from_text(text: str) -> Optional[str]:

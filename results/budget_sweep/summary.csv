@@ -1,0 +1,9 @@
+method,model,scorer,sampling,K,N,W,gate,d_prune,d_abort,cap,fixes,n_q,seeds,EM,EM 95% CI,mean C(q),C(q) 95% CI,mean<=B,q<=B,pruned tok,abort,forced,branch,depth,calls/q
+beam,qwen2.5:7b,vtheta,diverse,3,-,1,"either(v0.33,e0.08)",0.1,0.1,10000,-,300,1,35.7,"[30.3, 41.0]",7039,"[6626, 7454]",no,5%,4%,7%,26%,58%,3.7,9.7
+beam,qwen2.5:7b,vtheta,diverse,3,-,1,"either(v0.33,e0.08)",0.1,0.1,10000,loop+finbranch+vote,300,1,33.0,"[27.7, 38.3]",7844,"[7495, 8201]",no,0%,4%,8%,25%,69%,3.8,10.7
+beam,qwen2.5:7b,vtheta,diverse,3,-,1,"either(v0.33,e0.08)",0.1,0.1,20000,-,300,1,38.3,"[32.7, 43.7]",8964,"[8246, 9720]",no,4%,12%,4%,15%,61%,4.1,11.9
+beam,qwen2.5:7b,vtheta,diverse,3,-,1,"either(v0.33,e0.08)",0.1,0.1,20000,loop+finbranch+vote,300,1,37.0,"[31.7, 42.3]",9677,"[8995, 10366]",no,0%,12%,4%,14%,72%,4.1,12.6
+beam,qwen2.5:7b,vtheta,diverse,3,-,1,"either(v0.33,e0.08)",0.1,0.1,2511,-,300,1,27.3,"[22.3, 32.7]",4052,"[3957, 4152]",no,5%,0%,20%,69%,57%,2.6,6.4
+beam,qwen2.5:7b,vtheta,diverse,3,-,1,"either(v0.33,e0.08)",0.1,0.1,2511,loop+finbranch+vote,300,1,25.3,"[20.7, 30.3]",4395,"[4331, 4460]",no,0%,0%,20%,69%,65%,2.6,6.9
+beam,qwen2.5:7b,vtheta,diverse,3,-,1,"either(v0.33,e0.08)",0.1,0.1,5000,-,300,1,31.7,"[26.7, 37.0]",5285,"[5091, 5476]",no,5%,0%,13%,41%,54%,3.2,7.9
+beam,qwen2.5:7b,vtheta,diverse,3,-,1,"either(v0.33,e0.08)",0.1,0.1,5000,loop+finbranch+vote,300,1,32.3,"[27.0, 38.0]",6007,"[5862, 6149]",no,0%,1%,13%,43%,65%,3.2,8.7

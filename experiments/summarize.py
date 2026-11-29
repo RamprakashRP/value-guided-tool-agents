@@ -33,8 +33,12 @@ def bootstrap_ci(values: np.ndarray, n_boot: int = 2000, seed: int = 0) -> Tuple
 
 def group_key(rec: Dict[str, Any]) -> Tuple:
     c = rec["config"]
+    cap = c.get("max_query_tokens") or "-"
+    if c.get("hard_budget") and cap != "-":
+        cap = f"{cap} hard"
     if rec["method"] == "greedy":
-        return (rec["method"], rec.get("model"), rec["scorer"], "-", 1, "-", "-", "-", "-", "-", "-", "-")
+        return (rec["method"], rec.get("model"), rec["scorer"], "-", 1, "-", "-", "-", "-", "-",
+                cap if c.get("hard_budget") else "-", "-")
     n = c["n_sims"] if rec["method"] in ("mcts", "lats") else "-"
     sampling = c.get("sampling", "iid")
     width = (c.get("beam_width") or c["k"]) if rec["method"] == "beam" else "-"
@@ -44,7 +48,7 @@ def group_key(rec: Dict[str, Any]) -> Tuple:
     fixes = [name for name, on in (("loop", c.get("loop_prune")), ("finbranch", c.get("finish_branch")),
                                    ("vote", c.get("answer_select") == "vote")) if on]
     return (rec["method"], rec.get("model"), rec["scorer"], sampling, c["k"], n, width, gate,
-            c["delta_prune"], c["delta_abort"], c.get("max_query_tokens") or "-", "+".join(fixes) or "-")
+            c["delta_prune"], c["delta_abort"], cap, "+".join(fixes) or "-")
 
 
 def load_search_rows(patterns: List[str]) -> Dict[Tuple, List[Dict[str, Any]]]:

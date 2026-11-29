@@ -1,0 +1,5 @@
+method,model,scorer,sampling,K,N,W,gate,d_prune,d_abort,n_q,seeds,EM,EM 95% CI,mean C(q),C(q) 95% CI,mean<=B,q<=B,pruned tok,abort,forced,branch,depth,calls/q
+beam,qwen2.5:7b,vtheta,diverse,3,-,1,"either(v0.33,e0.08)",0.1,0.1,300,3,33.9,"[28.8, 39.0]",6318,"[6025, 6607]",no,4%,1%,9%,30%,57%,3.5,9.0
+lats,qwen2.5:7b,lats_self_eval,diverse,5,3,-,none,0.0,0.0,300,1,26.3,"[21.3, 31.3]",10002,"[9809, 10200]",no,0%,0%,22%,75%,100%,2.6,21.1
+mcts,qwen2.5:7b,vtheta,diverse,3,3,-,"either(v0.33,e0.08)",0.1,0.1,300,3,33.7,"[28.6, 38.9]",7535,"[7275, 7791]",no,3%,2%,10%,41%,57%,3.2,11.1
+phs,qwen2.5:7b,vtheta,diverse,3,-,-,"either(v0.33,e0.08)",0.1,0.1,300,3,33.9,"[29.0, 39.1]",7131,"[6860, 7388]",no,3%,1%,11%,42%,53%,3.1,10.7

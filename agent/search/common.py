@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
-from agent.rollout_runner import compute_exact_match, extract_logprob_metrics
+from agent.rollout_runner import compute_exact_match, extract_logprob_metrics, normalize_answer
 from envs.hotpot_env import EnvState, HotpotEnv
 from shared.interfaces import score_prefix
 from shared.schema import StepRecord, Trajectory
@@ -487,6 +487,7 @@ class Node:
     final_answer: Optional[str] = None
     expanded: bool = False
     pruned: bool = False
+    is_loop: bool = False
     visits: int = 0
     value_sum: float = 0.0
 
@@ -523,6 +524,9 @@ class SearchConfig:
     gate: str = "none"
     gate_value: float = 0.33
     gate_entropy: float = 0.08
+    loop_prune: bool = False
+    finish_branch: bool = False
+    answer_select: str = "max"
 
 
 @dataclass
@@ -633,10 +637,18 @@ class SearchContext:
 
         The root always branches (its V is a placeholder). "value" branches when
         V(node) < gate_value; "entropy" when the greedy action's mean token entropy
-        exceeds gate_entropy; "either" when any of the two holds.
+        exceeds gate_entropy; "either" when any of the two holds. With loop_prune,
+        a greedy action already taken on this path forces a branch; with
+        finish_branch, so does a greedy finish().
         """
         gate = self.config.gate
         if gate == "none" or node.parent is None:
+            return True
+        if self.config.loop_prune and greedy.tool_name is not None and any(
+            (s.action, json.dumps(s.action_input, sort_keys=True, default=str)) == greedy.key for s in node.steps
+        ):
+            return True
+        if self.config.finish_branch and greedy.tool_name == "finish":
             return True
         low_value = node.value < self.config.gate_value
         uncertain = greedy.token_entropy > self.config.gate_entropy
@@ -751,6 +763,10 @@ class SearchContext:
             parent=parent,
             done=done,
             final_answer=final_answer,
+            is_loop=action != "finish" and any(
+                s.action == action and s.action_input == action_input and s.observation == observation
+                for s in parent.steps
+            ),
         )
         self.nodes.append(child)
         return child
@@ -772,13 +788,17 @@ class SearchContext:
 
     # -- pruning / backtracking --------------------------------------------
     def prune(self, children: List[Node]) -> List[Node]:
-        """Drop children with V < delta_prune; their tokens stay in C(q) as pruned tokens."""
+        """Drop children with V < delta_prune, and (with loop_prune) children that repeat an
+        earlier step of their path with the same observation; their tokens stay in C(q)."""
         kept = []
         for c in children:
-            if c.value < self.config.delta_prune:
+            loop = self.config.loop_prune and c.is_loop
+            if c.value < self.config.delta_prune or loop:
                 c.pruned = True
                 self.ledger.mark_pruned(c.node_id)
                 self._log_by_id[c.node_id]["pruned"] = True
+                if loop:
+                    self._log_by_id[c.node_id]["loop"] = True
             else:
                 kept.append(c)
         return kept
@@ -841,11 +861,22 @@ class SearchContext:
         return child
 
     # -- result -------------------------------------------------------------
+    @staticmethod
+    def _vote(finished: List[Node]) -> Node:
+        """V-weighted vote over normalized answers; returns the best node of the winning answer."""
+        groups: Dict[str, List[Node]] = {}
+        for n in finished:
+            groups.setdefault(normalize_answer(n.final_answer), []).append(n)
+        best = max(groups.values(), key=lambda g: (sum(n.value for n in g), max(n.value for n in g)))
+        return max(best, key=lambda n: n.value)
+
     def result(self, chosen: Optional[Node], stop_reason: str) -> SearchResult:
         """Build the SearchResult; ground truth is only used here, after search."""
         forced = False
-        if chosen is None:
-            finished = self.finished_nodes()
+        finished = self.finished_nodes()
+        if finished and self.config.answer_select == "vote":
+            chosen = self._vote(finished)
+        elif chosen is None:
             chosen = max(finished, key=lambda n: n.value) if finished else None
         if chosen is None and stop_reason == "budget" and self.config.force_finish:
             chosen = self.force_finish()

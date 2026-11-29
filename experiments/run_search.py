@@ -43,7 +43,9 @@ def default_output(args: argparse.Namespace) -> Path:
         name = (
             f"{args.method}_{args.scorer}_{args.sampling}_K{args.K}_N{args.N}_W{args.beam_width or args.K}"
             f"_gate-{args.gate}{'' if args.gate == 'none' else f'-v{args.gate_value}-e{args.gate_entropy}'}"
-            f"_dp{args.delta_prune}_da{args.delta_abort}_{args.policy}_{split_tag}_s{args.seed}"
+            f"_dp{args.delta_prune}_da{args.delta_abort}_cap{args.max_query_tokens}"
+            f"{'_loop' if args.loop_prune else ''}{'_finbranch' if args.finish_branch else ''}"
+            f"{'_vote' if args.answer_select == 'vote' else ''}_{args.policy}_{split_tag}_s{args.seed}"
         )
     if args.shard:
         name += "_shard" + args.shard.replace("/", "of")
@@ -96,6 +98,9 @@ def run_one(row: Dict[str, Any], args: argparse.Namespace) -> Dict[str, Any]:
         gate=args.gate,
         gate_value=args.gate_value,
         gate_entropy=args.gate_entropy,
+        loop_prune=args.loop_prune and not (greedy or lats),
+        finish_branch=args.finish_branch and not (greedy or lats),
+        answer_select="max" if (greedy or lats) else args.answer_select,
     )
     scorer = make_scorer("none" if greedy or lats else args.scorer, seed=args.seed, max_steps=args.max_steps)
     ctx = SearchContext(
@@ -176,6 +181,19 @@ def main() -> None:
     )
     parser.add_argument("--gate-value", type=float, default=0.33, help="Branch if V(node) is below this.")
     parser.add_argument("--gate-entropy", type=float, default=0.08, help="Branch if greedy token entropy is above this.")
+    parser.add_argument(
+        "--loop-prune",
+        action="store_true",
+        help="Prune children that repeat an earlier step of their path with the same observation; "
+        "a repeated greedy action forces a branch.",
+    )
+    parser.add_argument("--finish-branch", action="store_true", help="Always branch when the greedy action is finish().")
+    parser.add_argument(
+        "--answer-select",
+        choices=["max", "vote"],
+        default="max",
+        help="max: finished node with highest V; vote: V-weighted vote over normalized answers.",
+    )
     parser.add_argument(
         "--no-force-finish",
         action="store_true",

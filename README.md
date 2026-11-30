@@ -148,6 +148,8 @@ asyncio.run(search_step())
 
 ## 🌲 Track B: Value-Guided Search
 
+**Results:** see [RESULTS.md](RESULTS.md). Qwen2.5-32B with V_theta-guided beam search or MCTS matches GPT-4o greedy (about 51.5% vs 51.7% EM) at equal or lower dollar cost; on Qwen2.5-7B, search gains are within noise.
+
 All search methods share one ReAct expansion step (`SearchContext.expand` in `agent/search/common.py`): sample K actions from Qwen, execute each on a forked `HotpotEnv`, and score the child prefix with a scorer (`vtheta`, or the dummy `random` / `heuristic`).
 
 - **Eq. 1 accounting:** `TokenLedger` records prompt + completion tokens of *every* LLM call made for a query, including samples whose branch is later pruned, and LATS self-evaluation / reflection calls. `C_q` in the results is this total; `pruned_tokens` is the part spent on pruned branches.
@@ -155,7 +157,7 @@ All search methods share one ReAct expansion step (`SearchContext.expand` in `ag
 - **Prompt parity:** system prompt and tool schemas are identical to `rollout_runner.py` (enforced by `tests/test_env_parity.py`). `--method greedy` reproduces `rollout_runner` exactly (same actions and per-step tokens).
 - **Proposal sampling (`--sampling`):** Qwen puts ~96% probability on its top tool call, so K i.i.d. samples are usually identical. `diverse` (default) makes sample 1 greedy (the greedy path is always in the tree) and asks samples 2..K for an action different from those already proposed; the note is added to the request only, never to the stored history. `iid` keeps K independent samples for ablation. All calls are charged.
 - **Cheaper levels:** `--beam-width W` keeps W beam nodes while still sampling K actions per node (default W = K). `--gate {none,value,entropy,either}` makes every non-root expansion take the greedy action alone (1 call) unless the node looks uncertain: `V < --gate-value` (default 0.33) or the greedy action's mean token entropy `> --gate-entropy` (default 0.08). Only then are the K-1 alternatives sampled. The root always branches. Defaults were set from smoke-run value logs (148 expansions): V's 30th percentile is 0.34 and entropy's 85th percentile is ~0.08, so `either` branches on ~35% of non-root expansions. Results report the branch rate.
-- **Controls:** children with `V < delta_prune` are dropped; if no child reaches `delta_abort`, search backtracks to the best unexpanded node with `V >= delta_abort`, otherwise aborts (Y = 0). `--max-query-tokens` (default 3 x B_token) is a hard per-query cap.
+- **Controls:** children with `V < delta_prune` are dropped; if no child reaches `delta_abort`, search backtracks to the best unexpanded node with `V >= delta_abort`, otherwise aborts (Y = 0). `--max-query-tokens` (default 3 x B_token) is a per-query cap checked between expansions; `--hard-budget` estimates each call beforehand so C(q) never exceeds it.
 - **Forced finish:** if the cap is hit before any `finish`, one extra greedy call asks the best open branch to answer now (charged as `force_finish`; the row has `forced_finish: true`). `--no-force-finish` restores strict abort.
 - **Answer selection:** the finished trajectory with the highest V; the ground truth is only used after search to score it.
 

@@ -105,4 +105,4 @@ Summary tables are committed under `results/*/summary.csv`. The per-question JSO
 
 - **Per-question GPT-4o results on `validation[:300]`:** needed for a paired significance test against GPT-4o (right now we only compare against the 51.7% average).
 - **GPT-4o prompt vs completion token split:** the $7.03 per 1k questions assumes 96% prompt tokens.
-- **Which split gave 37–40% Qwen-7B greedy?** On `validation[:300]` 7B greedy scores 34.0%. `rollout_runner.py` defaults to `train[:500]`, which is mostly easy/medium questions, while validation is all "hard".
+- **Which split gave 37–40% Qwen-7B greedy?** Track A's own `val_rollouts.jsonl` (7B greedy on the same `validation[:300]`) scores 34.7% with 3,915 tokens/question, matching our 34.0% / 4,048 (87 questions correct in both, 17 only in Track A's run, 15 only in ours). So 37–40% likely comes from `train[:500]`, which is mostly easy/medium questions; validation is all "hard". V_theta is fit on the training rollouts only; `val_rollouts.jsonl` is used only for its AUC/ECE report, so the test questions did not leak into V_theta.

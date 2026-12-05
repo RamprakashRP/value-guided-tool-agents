@@ -17,3 +17,6 @@ datasets>=2.16.0
 requests>=2.31.0
 tqdm>=4.66.0
 pydantic>=2.0.0
+
+# Report figure (experiments/report_figs.py)
+matplotlib>=3.8.0

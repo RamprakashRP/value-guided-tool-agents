@@ -2,7 +2,7 @@
 
 All runs use HotpotQA `distractor`, ReAct with the same prompt and tools as `rollout_runner.py`, exact-match (EM) scoring, and V_theta from `data/value_model.joblib`. Test set is `validation[:300]` (the same questions as the GPT-4o baseline); tuning used `validation[300:450]`. Token counts follow Eq. 1: C(q) includes every call made for a question, including pruned branches and forced finishes.
 
-Every number below is printed by `python -m experiments.report_figs` from the per-question JSONL files.
+Every number below is printed by `python -m experiments.report_figs` from the per-question JSONL files. The report is in `project/project.tex`.
 
 ## Headline
 

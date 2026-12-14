@@ -1,0 +1,276 @@
+\documentclass{article}
+\usepackage[nonatbib]{project}
+\usepackage{watml}
+
+\usepackage[normalem]{ulem}
+\usepackage{setspace}
+% use Times
+\usepackage{times}
+% For figures
+\usepackage{graphicx} % more modern
+
+% path to figure folder
+\graphicspath{{./fig/}}
+
+% bib file for references
+\addbibresource{references.bib}
+
+% notation
+\newcommand{\Vt}{V_\theta}
+\newcommand{\Btok}{B_{\mathrm{token}}}
+\newcommand{\dprune}{\delta_{\mathrm{prune}}}
+\newcommand{\dabort}{\delta_{\mathrm{abort}}}
+% Outline of a section that is still to be written. Delete each \forRam{...} once the section is written.
+\newcommand{\forRam}[1]{{\color{blue}\textbf{[To write: Ramprakash]} #1}}
+
+\title{Value-Guided Trajectory Search for Multi-Step Tool Agents}
+
+\author{
+	Ramprakash Raja \\
+	MDSAI, Cheriton School of Computer Science\\
+	University of Waterloo\\
+	\texttt{rraja@uwaterloo.ca}
+	\And
+	Parthiv Varma \\
+	MDSAI, Cheriton School of Computer Science\\
+	University of Waterloo\\
+	\texttt{p3varma@uwaterloo.ca}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Small open-weight language models cost less per token than frontier models but are less accurate as tool-using agents. We test whether a cheap learned value model $\Vt$, a logistic regression on 16 features of a partial trajectory, can close this gap by guiding tree search over the agent's tool calls. On 300 HotpotQA questions, Qwen2.5-32B with value-guided beam search or MCTS reaches 51.5\% and 51.7\% exact match, against 51.7\% for GPT-4o run greedily, at an estimated 8\% to 102\% of GPT-4o's dollar cost depending on the hosting price. Search adds about 4 points over greedy decoding on the 32B model (95\% interval $[+0.7, +7.0]$ for beam search) and 1 to 3 points on Qwen2.5-7B, where no gain is significant. Most of the gain comes from questions on which the greedy agent runs out of steps without answering, and we could not show that $\Vt$'s scores, as opposed to branching and backtracking alone, produce it. At GPT-4o's token budget, search lowers accuracy. Code and results: \url{https://github.com/RamprakashRP/value-guided-tool-agents}.
+\end{abstract}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction}
+\label{sec:intro}
+
+\forRam{About 0.75 page. Suggested outline:
+(1) Motivation: tool-using agents built on small open models fail on multi-step tasks more often than frontier models, but their tokens are much cheaper.
+(2) Idea: train a cheap value model $\Vt$ on partial trajectories and use it to guide search over tool calls, with pruning and early abort.
+(3) Question: can a small model with value-guided search match GPT-4o run greedily at no higher cost? State that the proposal fixed a token budget and that we now compare dollar cost (\Cref{sec:setup}).
+(4) Contributions and findings, consistent with the abstract and \Cref{sec:experiments}: the value model (\Cref{sec:value}); three search methods with exact token accounting (\Cref{sec:search}); Qwen2.5-32B with search reaches GPT-4o's accuracy at 8\% to 102\% of its estimated cost; the gain over greedy is about 4 points on 32B and not significant on 7B; search hurts at GPT-4o's token budget; no evidence that $\Vt$ itself drives the gain.}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Related Work}
+\label{sec:related}
+
+\forRam{About 0.5 page besides the paragraph below. Suggested outline:
+tool-using agents and ReAct \citep{YaoZYDSNC23}; benchmarks: HotpotQA \citep{YangQZBCSM18}, ToolLLM \citep{QinEtAl24}, StableToolBench \citep{GuoEtAl24}; predicting whether a model's output is correct \citep{KadavathEtAl22}; cost-aware use of language models \citep{ChenZahariaZou23}.}
+
+\paragraph{Search for language-model agents.}
+Tree of Thoughts \citep{YaoYZSGCN23} and RAP \citep{HaoGMHWWH23} search over a model's intermediate reasoning steps and score each state with further calls to the model. LATS \citep{ZhouYSWW24} applies Monte Carlo tree search to tool-using agents, with the model's own evaluation and written reflections as the value, and \citet{KohMFS25} run best-first search on web tasks with a model-based value function. In all of these, every value estimate costs model calls. We instead score states with a model that costs no calls, following AlphaGo's use of a learned value network to evaluate leaves \citep{SilverEtAl16}, and we also test policy-guided heuristic search \citep{OrseauLelis21,OrseauHL23}, which orders nodes by the policy's probability and a heuristic. \citet{SnellLXK24} and \citet{WuSLWY25} find that extra inference compute can let a smaller model match a larger one on some problems. \citet{KapoorSSNN24} argue that agent accuracy should be reported together with cost, which we do.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Background and Problem Setup}
+\label{sec:setup}
+
+\forRam{About 0.75 page besides the paragraph below. Suggested outline:
+(1) Task: HotpotQA distractor setting; each question comes with 10 articles; exact-match (EM) scoring.
+(2) Agent: ReAct loop with three tools, \texttt{search}, \texttt{lookup} and \texttt{finish}; at most 8 steps; the system prompt.
+(3) Notation used in \Cref{sec:search,sec:experiments}: question $q$; policy $\pi$ (the language model); a step is one action and its observation; a prefix $\tau_{1:t}$ is the first $t$ steps; outcome $Y \in \{0,1\}$ is exact match of the final answer.
+(4) Frontier baseline: GPT-4o run greedily on the 300 test questions scores 51.7\% EM (155 of 300).}
+
+\paragraph{Cost.}
+Answering a question $q$ takes $n(q)$ calls to the language model. Call $j$ reads $p_j$ prompt tokens and writes $c_j$ completion tokens. The token cost of the question is
+\begin{align}
+\label{eq:cost}
+C(q) = \sum_{j=1}^{n(q)} \left( p_j + c_j \right),
+\end{align}
+which counts every call, including calls on branches that a search later discards. GPT-4o run greedily uses $\Btok = 2{,}511$ tokens per question on average. Our proposal asked whether a small model with search can match GPT-4o's accuracy subject to a mean $C(q)$ of at most $\Btok$. No configuration meets this constraint: even the greedy Qwen agents use more than 4{,}000 tokens per question, and search with $K$ candidates per step uses more. Since tokens of an open model cost less than GPT-4o's, we instead compare dollar cost. With prices of $\rho_{\mathrm{in}}$ and $\rho_{\mathrm{out}}$ dollars per million prompt and completion tokens, the cost of a question is $\big(\rho_{\mathrm{in}} \sum_j p_j + \rho_{\mathrm{out}} \sum_j c_j\big) / 10^6$. \Cref{sec:results} also reports the comparison under the original token budget.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Value Model}
+\label{sec:value}
+
+\forRam{About 1.5 pages. \Cref{sec:search,sec:experiments} rely on the following, so please keep it consistent: $\Vt(\tau_{1:t}) \in [0,1]$ estimates the probability that the greedy continuation of the prefix $\tau_{1:t}$ ends in a correct answer; it is a logistic regression on 16 features; it was trained on greedy Qwen2.5-7B trajectories only; its validation AUC is 0.74. Suggested outline:
+(1) Training data: which split and how many trajectories and prefixes; labels.
+(2) The 16 features by group: token-level uncertainty, tool errors, repeated actions, action type, progress.
+(3) Model: standardised features and $L_2$-regularised logistic regression; the MLP variant if you ran it.
+(4) Results with a table or reliability plot: AUC overall and by step, ECE, Brier score (the README lists AUC 0.737, AUC at step 4 and later 0.804, ECE 0.063, Brier 0.176; please confirm).
+(5) Which features carry the most weight.}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Value-Guided Search}
+\label{sec:search}
+
+A greedy agent commits to one trajectory, so it cannot undo a tool call that led nowhere. Search keeps several prefixes and uses $\Vt$ to decide which one to continue. We build a tree whose nodes are prefixes: the root holds only the question, and a child extends its parent by one action and its observation. We write $\Vt(n)$ for the value of the prefix at node $n$. A node is \emph{finished} if its last action is \texttt{finish}. We implement three strategies that share one expansion step and differ only in which node they expand next (\Cref{alg:search}).
+
+\begin{algorithm}[t]
+	\DontPrintSemicolon
+	\KwIn{question $q$, policy $\pi$, value model $\Vt$, number of candidates $K$, thresholds $\dprune$ and $\dabort$, token cap $B$}
+	$n \gets$ root node holding $q$\;
+	\While{$n \neq \varnothing$ \textbf{and} the next call fits under $B$}{
+		$a_1 \gets$ action from $\pi$ at temperature 0 for the prefix at $n$ \tcp*{greedy candidate}
+		$A \gets \{a_1\}$\;
+		\If{$n$ is the root \textbf{or} $\Vt(n) < 0.33$ \textbf{or} entropy of $a_1 > 0.08$}{
+			\For{$k = 2, \ldots, K$}{
+				$A \gets A \cup \{$action from $\pi$ at temperature 0.7, asked to differ from those in $A\}$\;
+			}
+		}
+		\ForEach{distinct action $a \in A$}{
+			run $a$ in the environment, add the child $c$ to the tree and compute $\Vt(c)$\;
+			\lIf{$\Vt(c) < \dprune$}{mark $c$ as pruned}
+		}
+		$n \gets \textsc{Select}(\text{tree}, \dabort)$ \tcp*{beam, MCTS or PHS rule; $\varnothing$ to stop}
+	}
+	\lIf{no node is finished \textbf{and} the cap ended the loop}{force a \texttt{finish} call at the best open node}
+	\Return{the answer of the finished node with the highest $\Vt$ (PHS: the first one selected)}
+	\caption{Value-guided search with gated expansion. Every call to $\pi$ is charged to $C(q)$.}
+	\label{alg:search}
+\end{algorithm}
+
+\paragraph{Expansion.}
+To expand a node we first ask the policy for its greedy action (temperature 0). We ask for $K-1$ further candidates only if the node passes an uncertainty gate: it is the root, its value is below 0.33, or the mean token entropy of the greedy action exceeds 0.08. Both thresholds were set from pilot runs. The gate saves calls where the policy is confident: in the final runs it opens on 58--64\% of expansions for Qwen2.5-7B and 41--49\% for Qwen2.5-32B. Each further candidate is sampled at temperature 0.7 with a note appended to the request that lists the actions already proposed and asks for a different one. The note is not stored in the trajectory. We added it because independent samples mostly repeat the greedy action: in a 20-question pilot with $K=3$, all three samples were the same action in 55\% of expansions, against 7\% with the note. Candidates with the same tool and arguments are merged. Each distinct action is run in the environment, and the resulting child is scored by $\Vt$.
+
+\paragraph{Three strategies.}
+All three prune a child whose value is below $\dprune$: it is never expanded, but its tokens stay in $C(q)$ (\Cref{eq:cost}).
+
+\emph{Beam search} with width 1 moves to the child with the highest value. If no child reaches $\dabort$, it backtracks to the unexpanded node with the highest value anywhere in the tree, provided that value is at least $\dabort$, and otherwise stops. It also stops once a finished node has a value at least as high as every open child.
+
+\emph{MCTS} \citep{KocsisSzepesvari06} runs $N$ simulations per step. A simulation descends from the current node by the UCT rule with exploration constant 1, expands the leaf it reaches, and backs up the highest child value. $\Vt$ takes the place of rollouts, as a value network does in AlphaGo \citep{SilverEtAl16}, so a simulation costs no calls beyond the expansion. After $N$ simulations the search moves to the most-visited child and backtracks under the same rule as beam search.
+
+\emph{Policy-guided heuristic search} (PHS) \citep{OrseauLelis21} keeps all open nodes in a priority queue and expands the node with the smallest
+\begin{align}
+\varphi(n) = \frac{g(n)}{\pi(n)\, \Vt(n)},
+\end{align}
+where $g(n)$ is the number of tokens on the path to $n$ and $\pi(n)$ is the product of the policy's action probabilities along that path, renormalised over the candidates at each step. This is PHS with $1/\Vt$ as the heuristic factor. It stops when the node it selects is finished and returns that node's answer. Beam search and MCTS return the answer of the finished node with the highest value.
+
+\paragraph{Token cap.}
+Each question has a cap $B$ on $C(q)$. Under a \emph{hard cap}, the search estimates the size of every call before making it (the parent's measured prompt length, plus the added text at three characters per token, plus 64 completion tokens) and makes the call only if it and one later call fit under $B$. When they do not fit and no node is finished, the search makes one last call at the open node with the highest value and instructs the model to answer immediately. We call this a \emph{forced finish}. No question exceeded $B$ in any hard-cap run; the largest $C(q)$ under $B = 20{,}000$ was 19{,}805. Our earlier runs used a \emph{soft cap}, which is checked only between expansions and can therefore be exceeded.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Setup}
+\label{sec:exp-setup}
+
+\paragraph{Data and models.}
+The test split is the first 300 questions of the HotpotQA validation set, the same questions as the GPT-4o baseline. All 300 are labelled hard; 248 are bridge questions and 52 are comparison questions. Thresholds were tuned on the next 150 questions. The policies are Qwen2.5-7B and Qwen2.5-32B Instruct \citep{Qwen25}, served by Ollama \citep{Ollama} with its default 4-bit weights and a 4{,}096-token context on two RTX 4090 GPUs. $\Vt$ is the model of \Cref{sec:value} in both cases; it was not refitted for Qwen2.5-32B.
+
+\paragraph{Methods.}
+The three search methods use $K = 3$ and a hard cap of 20{,}000 tokens, with $N = 3$ simulations for MCTS. We chose $\dprune = \dabort = 0.1$ by a grid over nine settings with Qwen2.5-7B beam search on the tuning split (EM between 35.3\% and 41.3\%) and reused it for every method and both models. Each search configuration was run with three seeds. \emph{Greedy} is the same agent with one action per step at temperature 0, run once. Greedy ran under a soft cap of $3\Btok = 7{,}533$ tokens, not the 20{,}000-token hard cap; \Cref{sec:results} measures the effect of this mismatch. As a baseline that obtains values from the language model, we reimplemented LATS \citep{ZhouYSWW24} in the same code: MCTS in which the policy scores each node from 1 to 10 and writes a reflection after a low-scoring answer, with every such call charged to $C(q)$.
+
+\paragraph{Cost.}
+We convert measured prompt and completion tokens to dollars. GPT-4o is priced at \$2.50 and \$10 per million prompt and completion tokens \citep{OpenAIPricing}. We know only GPT-4o's total tokens, so we assume that 96\% of them are prompt tokens, close to the share we measure for Qwen (94--97\%), which gives \$7.03 per 1{,}000 questions; pricing every token as a prompt token gives a lower bound of \$6.28. For Qwen we report the lowest and highest hosted prices in a public price list on December 5, 2026 \citep{LiteLLMPrices}: \$0.04 and \$0.10 (prompt and completion) to \$0.20 flat per million tokens for the 7B model, and \$0.06 and \$0.20 to \$0.90 flat for the 32B model. These are estimates from list prices, not bills.
+
+\paragraph{Statistics.}
+EM for a search method is the mean over three seeds, with the sample standard deviation. Intervals are 95\% bootstrap intervals over questions with 10{,}000 resamples \citep{EfronTibshirani93}. Comparisons between Qwen runs are paired by question, after averaging the seeds for each question. For GPT-4o we have only the total, so comparisons with it are unpaired and wider. Two questions failed with a server error in some Qwen2.5-32B runs, so results for that model use the 298 questions that every run completed.
+
+\subsection{Results}
+\label{sec:results}
+
+\begin{table}[t]
+\centering
+\caption{Main results on the test split. $\Delta$ is EM minus the EM of the same model's greedy run, with a 95\% paired bootstrap interval. Tokens and calls are means per question. ``No ans.'' is the percentage of questions that end without an answer. Cost is the estimated range in US dollars per 1{,}000 questions between the lowest and the highest hosted price.}
+\label{tab:main}
+\small
+\setlength\tabcolsep{4pt}
+\begin{tabular}{@{}llccrrrc@{}}
+\toprule
+Model & Method & EM (\%) & $\Delta$ [95\% CI] & Tokens & Calls & No ans. & Cost \\
+\midrule
+GPT-4o & Greedy & 51.7 & -- & 2{,}511 & -- & -- & 7.03 \\
+\midrule
+Qwen2.5-32B & Greedy & 47.7 & -- & 4{,}315 & 5.2 & 14 & 0.30--3.88 \\
+ & Beam & $51.5 \pm 0.7$ & $+3.8$ $[+0.7, +7.0]$ & 7{,}932 & 10.2 & 2 & 0.53--7.14 \\
+ & MCTS & $51.7 \pm 0.9$ & $+4.0$ $[+1.0, +7.2]$ & 9{,}637 & 12.4 & 2 & 0.64--8.67 \\
+ & PHS & $49.1 \pm 0.2$ & $+1.5$ $[-1.8, +4.7]$ & 9{,}335 & 12.5 & 2 & 0.62--8.40 \\
+\midrule
+Qwen2.5-7B & Greedy & 34.0 & -- & 4{,}048 & 5.2 & 19 & 0.17--0.81 \\
+ & Beam & $37.0 \pm 2.0$ & $+3.0$ $[-0.4, +6.4]$ & 8{,}350 & 11.1 & 3 & 0.35--1.67 \\
+ & MCTS & $36.2 \pm 0.8$ & $+2.2$ $[-1.0, +5.6]$ & 11{,}495 & 15.5 & 6 & 0.48--2.30 \\
+ & PHS & $35.3 \pm 1.0$ & $+1.3$ $[-2.1, +4.8]$ & 10{,}739 & 15.1 & 6 & 0.45--2.15 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{cost_accuracy.pdf}
+\caption{(a) EM against estimated cost. Each horizontal bar spans the lowest to the highest hosted price, with the marker at the geometric mean; vertical bars are one standard deviation over three seeds. (b) Qwen2.5-7B under a hard cap on $C(q)$, seed 0, with 95\% bootstrap intervals. The dotted vertical line is GPT-4o's token budget $\Btok$.}
+\label{fig:cost}
+\end{figure}
+
+\paragraph{Qwen2.5-32B with search reaches GPT-4o's accuracy; whether it is cheaper depends on the price.}
+\Cref{tab:main} and \Cref{fig:cost}(a) give the main results. Qwen2.5-32B scores 51.5\% with beam search and 51.7\% with MCTS, against 51.7\% for GPT-4o. The comparison is unpaired, and the 95\% interval for beam search minus GPT-4o is $[-7.9, +7.6]$: the data rule out a gap of more than about 8 points in either direction and nothing finer. Greedy Qwen2.5-32B, at 47.7\%, is not separable from GPT-4o either ($-4.0$, $[-12.0, +4.0]$). Beam search costs an estimated \$0.53 to \$7.14 per 1{,}000 questions, which is 8\% to 102\% of GPT-4o's \$7.03. It is cheaper than GPT-4o at any flat price below \$0.89 per million tokens, and MCTS below \$0.73. With Qwen2.5-7B, every method costs less than a third of GPT-4o but stays about 15 points below it ($-14.7$, $[-22.3, -7.1]$ for beam search).
+
+\paragraph{Search gains about 4 points on the 32B model and 1 to 3 on the 7B model.}
+For Qwen2.5-32B, the intervals for beam search ($+3.8$) and MCTS ($+4.0$) exclude zero; the interval for PHS does not. For Qwen2.5-7B no interval excludes zero. Beam search reaches the accuracy of MCTS with 18\% fewer tokens on the 32B model and 27\% fewer on the 7B model, and PHS is the weakest of the three on both. Model size matters far more than the method: the same method scores 13 to 15 points higher with the 32B model (for example $+14.3$, $[+9.4, +19.5]$ for beam search). Repeating an identical Qwen2.5-7B beam run gave the same answer on only 250 of 300 questions (34.7\% and 34.3\% EM), because GPU inference is not deterministic, so single-run differences of 2 to 3 points are noise.
+
+\paragraph{Part of the gain depends on the larger cap.}
+Greedy reached its 7{,}533-token soft cap on 12 questions with the 7B model and 26 with the 32B model, and on these questions search, with its larger cap, scores higher (41.0\% against 26.9\% for Qwen2.5-32B beam search). Excluding them, the gain for Qwen2.5-32B is $+2.8$ $[-0.2, +5.9]$ for beam search and $+3.3$ $[+0.4, +6.2]$ for MCTS, so up to about one point of the gain in \Cref{tab:main} may come from the cap. For Qwen2.5-7B we also ran search under the 7{,}533-token soft cap with three seeds: beam search scores $33.9 \pm 1.3$\%, MCTS $33.7 \pm 0.6$\% and PHS $33.9 \pm 1.8$\%, the same as greedy (34.0\%). We have no such run for the 32B model.
+
+\paragraph{The gain comes from questions that greedy leaves unanswered.}
+Greedy ends without an answer on 19\% of questions with the 7B model and 14\% with the 32B model, mostly by using all 8 steps; with beam search this falls to 3\% and 2\%. On the 56 questions where Qwen2.5-7B greedy used 8 steps without answering, beam search is correct on 22.0\%, which adds 4.1 points of overall EM. On the 232 questions that greedy answered, beam search scores 41.4\% against 43.5\%, which removes 1.7 points. For Qwen2.5-32B the two contributions are $+2.1$ and $+0.4$ points. The same pattern appears when we group questions by the length of the greedy trajectory, the breakdown planned in our proposal: where Qwen2.5-7B greedy stops within 3 steps (85 questions), beam search scores 53.7\% against 57.6\%; where it takes 6 to 8 steps (109 questions), 24.5\% against 10.1\%. For Qwen2.5-32B the corresponding figures are 75.3\% against 71.8\%, and 33.9\% against 26.7\%. By question type, beam search helps on bridge questions (33.7\% against 30.2\% for 7B, 48.1\% against 43.5\% for 32B) and not on comparison questions (52.6\% against 51.9\%, and 67.3\% for both). Forced finishes occur on 14--23\% of questions, are correct about 10\% of the time, and account for 1.3 to 2.6 points of EM.
+
+\paragraph{We could not show that $\Vt$ is what helps.}
+Three observations bear on this. First, replacing $\Vt$ in Qwen2.5-7B beam search by uniform random scores, or by a hand-written score that penalises tool errors, repeated actions and depth, changes EM by at most one point (\Cref{tab:ablation}b; $\Vt$ minus random is $+1.0$, $[-3.3, +5.3]$). This ablation ran under the 7{,}533-token cap, where search does not beat greedy with any scorer, so it cannot tell us whether $\Vt$ matters under the larger cap. Second, $\Vt$ rarely gets to choose between answers: the tree contains two or more finished nodes on at most 2\% of questions for beam search and on 22--24\% for MCTS. Third, when it does choose, it ranks poorly: among finished nodes in the search trees, its AUC for predicting a correct answer is 0.64--0.65 with the 7B model and 0.54--0.56 with the 32B model, against 0.74 on greedy validation prefixes (\Cref{sec:value}). $\Vt$ was trained on greedy trajectories of the 7B model, and both the search trees and the 32B model differ from that distribution.
+
+\begin{table}[t]
+\centering
+\caption{Ablations with Qwen2.5-7B under a 7{,}533-token soft cap (test split, seed 0). Entries are EM in percent; (b) also gives mean $C(q)$. Greedy scores 34.0\%, and each entry has a 95\% interval of about $\pm 5$ points. Over three seeds, the $K=3$ column of (a) is 33.9, 33.7 and 33.9.}
+\label{tab:ablation}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+(a) Candidates & $K=2$ & $K=3$ & $K=5$ \\
+\midrule
+Beam & 36.3 & 35.3 & 30.7 \\
+MCTS, $N=3$ & 35.3 & 33.3 & 32.0 \\
+PHS & 34.7 & 36.0 & 30.7 \\
+\bottomrule
+\end{tabular}
+\hspace{2em}
+\begin{tabular}{@{}lcr@{}}
+\toprule
+(b) Source of values & EM & $C(q)$ \\
+\midrule
+Beam, $K=3$, $\Vt$ & 35.3 & 6{,}418 \\
+Beam, $K=3$, random & 34.3 & 6{,}568 \\
+Beam, $K=3$, hand-written & 36.0 & 6{,}334 \\
+MCTS, $K=5$, $N=3$, $\Vt$ & 32.0 & 8{,}739 \\
+LATS, $K=5$, $N=3$ & 26.3 & 10{,}002 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{At GPT-4o's token budget, search lowers accuracy.}
+\Cref{fig:cost}(b) varies the hard cap for Qwen2.5-7B. At $B = \Btok$, greedy scores 26.0\% and beam search 18.3\% (paired difference $-7.7$, $[-12.0, -3.3]$), and at 5{,}000 tokens the difference is $-10.7$ $[-15.3, -6.0]$. Beam search needs a cap of about 10{,}000 tokens to reach the 34.0\% of greedy in \Cref{tab:main} and scores 38.3\% at 40{,}000. Under a tight cap, tokens spent on extra candidates are tokens not spent on finishing one trajectory. No run in \Cref{tab:main} satisfies the proposal's constraint that mean $C(q)$ be at most $\Btok$.
+
+\paragraph{More candidates hurt under a fixed cap, and LATS scores lower than $\Vt$-guided MCTS.}
+Under the 7{,}533-token cap, $K=5$ is 4.3 points below $K=2$ on average over the three methods ($[-7.0, -1.8]$; \Cref{tab:ablation}a). With $K=5$ the cap ends the search on 42--58\% of questions, against 22--32\% with $K=2$. MCTS with $N=5$ simulations scores 32.3\%, against 33.3\% with $N=3$. LATS scores 26.3\%, which is 5.7 points ($[+1.0, +10.7]$) below MCTS with $\Vt$ at the same $K$, $N$ and cap. LATS spends 18\% of its tokens on self-evaluation calls and reaches the cap on 75\% of questions. Our LATS run has no uncertainty gate, so this comparison changes the source of values and the gate together, and it is a single seed.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+\paragraph{What the results support.}
+The proposal's hypothesis, that a small model with value-guided search matches a frontier model within the frontier model's token budget, is not supported: under caps of up to three times $\Btok$, search did not beat greedy. A weaker claim is supported. A 32B open model with search is not distinguishable from GPT-4o in accuracy on this task, and it costs less than GPT-4o at any flat price below \$0.89 per million tokens. Most of that result is due to the larger model, since greedy Qwen2.5-32B is already within 4 points of GPT-4o. In our runs, search works mainly as a way to retry: it recovers some questions on which the greedy agent loops until its step limit, and it does not improve the answers the greedy agent already gives. A value model with an AUC of 0.74 on greedy prefixes was not accurate enough on search trees to select between candidate answers.
+
+\paragraph{Changes from the proposal.}
+(i) We compare dollar cost and not a token budget, for the reason given in \Cref{sec:setup}. (ii) We added Qwen2.5-32B, which is larger than the 3B--8B models we proposed, and did not run Llama-3.2-3B. (iii) We did not run StableToolBench, so all results are on HotpotQA. (iv) Every test question is labelled hard, so we report breakdowns by question type and trajectory length in place of difficulty. \forRam{(v) State whether the MLP value model was trained, and remove this item if it is covered in \Cref{sec:value}.}
+
+\paragraph{Limitations.}
+The evaluation is one benchmark with 300 questions, and the comparison with GPT-4o is unpaired, with an interval of about $\pm 8$ points. Dollar costs are estimates from list prices; hosted models may not use the 4-bit weights we ran locally, and GPT-4o's share of prompt tokens is assumed. Greedy and search ran under different caps, which we could bound for the 32B model but not remove. $\Vt$ was trained only on greedy Qwen2.5-7B trajectories and was applied unchanged to search trees and to the 32B model. Thresholds were tuned with the 7B model only. The ablations and the LATS baseline are single runs with the 7B model, and our LATS differs from the original in using no ground-truth feedback during search.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Conclusion}
+\label{sec:conclusion}
+
+We guided beam search, MCTS and PHS over a tool agent's actions with a logistic-regression value model and counted every token the search spent. With Qwen2.5-32B, beam search and MCTS add about 4 points of exact match over greedy decoding and reach the accuracy of greedy GPT-4o at 8\% to 102\% of its estimated cost. With Qwen2.5-7B the gain is within noise, and under GPT-4o's token budget search is worse than greedy. The gain comes from questions the greedy agent fails to answer, and we found no evidence that the learned value, as opposed to branching and backtracking, is responsible. Two directions follow. The first is to train the value model on prefixes from search trees and from the model it will guide, and to test it against random scores under the larger cap. The second is to repeat the comparison on a second benchmark such as StableToolBench, with per-question GPT-4o results so that the comparison can be paired.
+
+\newpage
+\section*{Acknowledgement}
+{\color{red}\textbf{[Draft: both authors must edit this so that it is accurate.]}}
+We thank [name] for access to the GPU server on which the Qwen experiments ran.
+
+\textbf{Use of AI tools.} [Parthiv, draft:] An AI coding assistant (Cursor with Claude models) was used to help write and debug the search and experiment code, to write the analysis script that produces the reported numbers and \Cref{fig:cost}, and to draft and edit the text of \Cref{sec:search,sec:experiments,sec:discussion,sec:conclusion}, the abstract, and the last paragraph of \Cref{sec:related}. [Ramprakash: describe your use of AI tools here.] We checked the reported numbers against the experiment logs and are solely responsible for the content of this report.
+
+\printbibliography[title=References]
+
+\end{document}

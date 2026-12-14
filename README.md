@@ -148,7 +148,7 @@ asyncio.run(search_step())
 
 ## 🌲 Track B: Value-Guided Search
 
-**Results:** see [RESULTS.md](RESULTS.md). Qwen2.5-32B with V_theta-guided beam search or MCTS reaches GPT-4o greedy's accuracy (51.5% and 51.7% vs 51.7% EM) at 8% to about 100% of its estimated dollar cost, depending on the hosting price; on Qwen2.5-7B, search gains are within noise.
+**Results:** see [RESULTS.md](RESULTS.md). Qwen2.5-32B with V_theta-guided beam search or MCTS reaches GPT-4o greedy's accuracy (51.5% and 51.7% vs 51.7% EM) at 8% to about 100% of its estimated dollar cost, depending on the hosting price; on Qwen2.5-7B, search gains are within noise. The report is in `project/project.tex`.
 
 All search methods share one ReAct expansion step (`SearchContext.expand` in `agent/search/common.py`): sample K actions from Qwen, execute each on a forked `HotpotEnv`, and score the child prefix with a scorer (`vtheta`, or the dummy `random` / `heuristic`).
 
